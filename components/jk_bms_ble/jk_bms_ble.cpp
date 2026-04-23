@@ -9,6 +9,11 @@
 #endif
 
 #ifdef USE_ESP32
+#ifdef WEB_VERSION
+#include "esphome/components/template/text_sensor/template_text_sensor.h"
+extern esphome::template_::TemplateTextSensor *textdata;
+#endif
+
 
 namespace esphome {
 namespace jk_bms_ble {
@@ -203,6 +208,7 @@ void JkBmsBle::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gat
       if (chr == nullptr) {
         ESP_LOGE(TAG, "[%s] No control service found at device, not an JK BMS..?",
                  ADDR_STR(this->parent_->address_str()));
+        wrong_mac_ = true;
         break;
       }
 
@@ -365,7 +371,8 @@ void JkBmsBle::decode_jk02_cell_info_(const std::vector<uint8_t> &data) {
   auto jk_get_32bit = [&](size_t i) -> uint32_t {
     return (uint32_t(jk_get_16bit(i + 2)) << 16) | (uint32_t(jk_get_16bit(i + 0)) << 0);
   };
-
+  if(this->isBlacklisted_)
+    return;
   const uint32_t now = millis();
   if (now - this->last_cell_info_ < this->throttle_) {
     return;
@@ -418,19 +425,30 @@ void JkBmsBle::decode_jk02_cell_info_(const std::vector<uint8_t> &data) {
   // 8     2   0x01 0x0D              Voltage cell 02       0.001        V
   // 10    2   0x01 0x0D              Voltage cell 03       0.001        V
   // ...
-  uint8_t cells = 24 + (offset / 2);
+  // uint8_t cells = 24 + (offset / 2);
+  uint8_t cells = this->cell_count_;
   uint8_t cells_enabled = 0;
   float min_cell_voltage = 100.0f;
   float max_cell_voltage = -100.0f;
   float average_cell_voltage = 0.0f;
   uint8_t min_voltage_cell = 0;
   uint8_t max_voltage_cell = 0;
+#ifdef WEB_VERSION
+  char json_buffer[300] = {0};
+  snprintf(json_buffer, sizeof(json_buffer), "{\"vcells\":[");
+#endif
   for (uint8_t i = 0; i < cells; i++) {
     float cell_voltage = (float) jk_get_16bit(i * 2 + 6) * 0.001f;
     float cell_resistance = (float) jk_get_16bit(i * 2 + 64 + offset) * 0.001f;
     if (cell_voltage > 0) {
       average_cell_voltage = average_cell_voltage + cell_voltage;
       cells_enabled++;
+      this->cell_count_ = cells_enabled;
+    }
+    else
+    {
+      ESP_LOGW(TAG, "Cell %d voltage is 0, cell count = %d", i + 1, this->cell_count_ );
+      break;
     }
     if (cell_voltage > 0 && cell_voltage < min_cell_voltage) {
       min_cell_voltage = cell_voltage;
@@ -440,9 +458,26 @@ void JkBmsBle::decode_jk02_cell_info_(const std::vector<uint8_t> &data) {
       max_cell_voltage = cell_voltage;
       max_voltage_cell = i + 1;
     }
+#ifdef WEB_VERSION
+    char cell_entry[32];
+    snprintf(cell_entry, sizeof(cell_entry), "%d", (int)jk_get_16bit(i * 2 + 6));
+    strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+    if (i!= cells - 1)
+    {
+      strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+    }
+#else
     this->publish_state_(this->cells_[i].cell_voltage_sensor_, cell_voltage);
     this->publish_state_(this->cells_[i].cell_resistance_sensor_, cell_resistance);
+#endif
   }
+  this->maxcellmv_ = (uint16_t)(max_cell_voltage * 1000);
+  this->mincellmv_ = (uint16_t)(min_cell_voltage * 1000);
+  this->mincellidx_ = min_voltage_cell;
+  this->maxcellidx_ = max_voltage_cell;
+#ifdef WEB_VERSION
+  strncat(json_buffer, "],", sizeof(json_buffer) - strlen(json_buffer) - 1);
+#else
   average_cell_voltage = average_cell_voltage / cells_enabled;
 
   this->publish_state_(this->min_cell_voltage_sensor_, min_cell_voltage);
@@ -451,7 +486,11 @@ void JkBmsBle::decode_jk02_cell_info_(const std::vector<uint8_t> &data) {
   this->publish_state_(this->min_voltage_cell_sensor_, (float) min_voltage_cell);
   this->publish_state_(this->delta_cell_voltage_sensor_, max_cell_voltage - min_cell_voltage);
   this->publish_state_(this->average_cell_voltage_sensor_, average_cell_voltage);
+#endif
 
+#ifdef WEB_VERSION
+  char cell_entry[32];
+#else
   // 54    4   0xFF 0xFF 0x00 0x00    Enabled cells bitmask
   //           0x0F 0x00 0x00 0x00    4 cells enabled
   //           0xFF 0x00 0x00 0x00    8 cells enabled
@@ -462,7 +501,7 @@ void JkBmsBle::decode_jk02_cell_info_(const std::vector<uint8_t> &data) {
   //           0xFF 0xFF 0xFF 0xFF    32 cells enabled
   ESP_LOGV(TAG, "Enabled cells bitmask: 0x%02X 0x%02X 0x%02X 0x%02X", data[54 + offset], data[55 + offset],
            data[56 + offset], data[57 + offset]);
-
+#endif
   // 58    2   0x00 0x0D              Average Cell Voltage  0.001        V
   // this->publish_state_(this->average_cell_voltage_sensor_, (float) jk_get_16bit(58 + offset) * 0.001f);
 
@@ -485,11 +524,28 @@ void JkBmsBle::decode_jk02_cell_info_(const std::vector<uint8_t> &data) {
 
   // 112   2   0x00 0x00              Unknown112
   if (frame_version == FRAME_VERSION_JK02_32S) {
+#ifdef WEB_VERSION
+    char cell_entry[32];
+    snprintf(cell_entry, sizeof(cell_entry), "\"t0\":%d", ((int16_t) jk_get_16bit(112 + offset)));
+    strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+    strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+#else
     this->publish_state_(this->power_tube_temperature_sensor_, (float) ((int16_t) jk_get_16bit(112 + offset)) * 0.1f);
+#endif
   } else {
     ESP_LOGD(TAG, "Unknown112: 0x%02X 0x%02X", data[112 + offset], data[113 + offset]);
   }
-
+  float total_voltage = (float) jk_get_32bit(118 + offset) * 0.001f;
+  this->vbat100_ = total_voltage * 100;
+  if(total_voltage < 20) {
+    this->change_protocol();
+    ESP_LOGW(TAG, "Total voltage seems wrong (%d), switching protocol", total_voltage);
+  }
+  float current = (float) ((int32_t) jk_get_32bit(126 + offset)) * 0.001f;
+  this->current10_ = current * 10;
+  this->maxtemp10_ = std::max(((int16_t) jk_get_16bit(130 + offset)),((int16_t) jk_get_16bit(132 + offset)));
+  this->mintemp10_ = std::min(((int16_t) jk_get_16bit(130 + offset)),((int16_t) jk_get_16bit(132 + offset)));
+#ifndef WEB_VERSION
   // 114   4   0x00 0x00 0x00 0x00    Wire resistance warning bitmask (each bit indicates a warning per cell / wire)
   ESP_LOGD(TAG, "Wire resistance warning bitmask: 0x%02X 0x%02X 0x%02X 0x%02X", data[114 + offset], data[115 + offset],
            data[116 + offset], data[117 + offset]);
@@ -518,6 +574,25 @@ void JkBmsBle::decode_jk02_cell_info_(const std::vector<uint8_t> &data) {
   this->publish_state_(this->temperatures_[1].temperature_sensor_,
                        (float) ((int16_t) jk_get_16bit(132 + offset)) * 0.1f);
 
+#else
+  snprintf(cell_entry, sizeof(cell_entry), "\"t1\":%d", ((int16_t) jk_get_16bit(130 + offset)));
+  strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+  strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+  int jk_voltage = (int)jk_get_32bit(118 + offset)/100;
+  snprintf(cell_entry, sizeof(cell_entry), "\"vbat\":%d", jk_voltage);
+  strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+  strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+  int jk_current = (int)((int32_t) jk_get_32bit(126 + offset))/100;
+  snprintf(cell_entry, sizeof(cell_entry), "\"cur\":%d", jk_current);
+  strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+  strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+  snprintf(cell_entry, sizeof(cell_entry), "\"p\":%d", (int) ((int)jk_voltage * (int)jk_current)/100);
+  strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+  strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+  snprintf(cell_entry, sizeof(cell_entry), "\"t2\":%d", ((int16_t) jk_get_16bit(132 + offset)));
+  strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+  strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+#endif
   // 134   2   0xD2 0x00              MOS Temperature       0.1          °C
   if (frame_version == FRAME_VERSION_JK02_32S) {
     uint16_t raw_errors_bitmask = (uint16_t(data[134 + offset]) << 8) | (uint16_t(data[134 + 1 + offset]) << 0);
@@ -525,6 +600,13 @@ void JkBmsBle::decode_jk02_cell_info_(const std::vector<uint8_t> &data) {
     this->publish_state_(this->errors_text_sensor_, this->error_bits_to_string_(raw_errors_bitmask));
   } else {
     this->publish_state_(this->power_tube_temperature_sensor_, (float) ((int16_t) jk_get_16bit(134 + offset)) * 0.1f);
+#ifdef WEB_VERSION
+    char cell_entry[32];
+    snprintf(cell_entry, sizeof(cell_entry), "\"t0\":%d", ((int16_t) jk_get_16bit(134 + offset)));
+    strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+    strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+    ESP_LOGW(TAG,"%s",json_buffer);
+#endif
   }
 
   // 136   2   0x00 0x00              System alarms
@@ -549,6 +631,11 @@ void JkBmsBle::decode_jk02_cell_info_(const std::vector<uint8_t> &data) {
   //                                    Cell count is not equal to settings
   //           0x04 0x08                Cell Undervoltage +                  0000 0100 0000 1000
   //                                    Cell count is not equal to settings
+  this->cycles_ = ((float) jk_get_32bit(150 + offset));
+  this->soh_ = ((float)data[158 + offset]);
+  this->soc_ = ((float)data[141 + offset]);
+  this->capacity_ = (uint16_t)((jk_get_32bit(146 + offset)) * 0.001f);
+#ifndef WEB_VERSION
   if (frame_version != FRAME_VERSION_JK02_32S) {
     uint16_t raw_errors_bitmask = (uint16_t(data[136 + offset]) << 8) | (uint16_t(data[136 + 1 + offset]) << 0);
     this->publish_state_(this->errors_bitmask_sensor_, (float) raw_errors_bitmask);
@@ -671,11 +758,67 @@ void JkBmsBle::decode_jk02_cell_info_(const std::vector<uint8_t> &data) {
   }
 
   // 299   1   0xCD                   CRC
+#else
+  snprintf(cell_entry, sizeof(cell_entry), "\"soc\":%d", (int) data[141 + offset]);
+  strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+  strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+  snprintf(cell_entry, sizeof(cell_entry), "\"cap\":%d", (int) (jk_get_32bit(146 + offset)));
+  strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+  strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
 
+  char mac_str[18];
+  snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+           (uint8_t)(this->get_mac() >> 40) & 0xFF,
+           (uint8_t)(this->get_mac() >> 32) & 0xFF,
+           (uint8_t)(this->get_mac() >> 24) & 0xFF,
+           (uint8_t)(this->get_mac() >> 16) & 0xFF,
+           (uint8_t)(this->get_mac() >> 8) & 0xFF,
+           (uint8_t)(this->get_mac() >> 0) & 0xFF);
+  snprintf(cell_entry, sizeof(cell_entry), "\"mac\":\"%s\"", (this->name_[0]!=0) ? this->name_ : mac_str);
+  strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+  strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+
+  snprintf(cell_entry, sizeof(cell_entry), "\"cycle\":%d", (int) jk_get_32bit(150 + offset));
+  strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+  strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+
+  snprintf(cell_entry, sizeof(cell_entry), "\"chg\": %d", data[166 + offset]);
+  strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+  strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+
+  snprintf(cell_entry, sizeof(cell_entry), "\"dischg\": %d", data[167 + offset]);
+  strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+  strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+
+  snprintf(cell_entry, sizeof(cell_entry), "\"t3\":%d", ((int16_t) jk_get_16bit(222 + offset)));
+  strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+  strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+
+  snprintf(cell_entry, sizeof(cell_entry), "\"t4\":%d", ((int16_t) jk_get_16bit(224 + offset)));
+  strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+  strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+
+  snprintf(cell_entry, sizeof(cell_entry), "\"t5\":%d", ((int16_t) jk_get_16bit(226 + offset)));
+  strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+  // strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+
+  strncat(json_buffer, "}", sizeof(json_buffer) - strlen(json_buffer) - 1);
+  // if ((this->data_text_sensor_ != nullptr) && (this->fastdata_)) {
+  //   this->data_text_sensor_->publish_state(json_buffer);  
+  // }
+  char wrapped_json[2048] = {0};
+  if(textdata != nullptr && this->fastdata_) {
+    
+    snprintf(wrapped_json, sizeof(wrapped_json), "{\"%s\":%s}", this->get_name().c_str(), json_buffer);
+    textdata->publish_state(wrapped_json);  
+  }
+  // ESP_LOGW(TAG, "json: %s", wrapped_json);
+#endif
   this->status_notification_received_ = true;
 }
 
 void JkBmsBle::decode_jk04_cell_info_(const std::vector<uint8_t> &data) {
+#ifndef WEB_VERSION
   auto jk_get_16bit = [&](size_t i) -> uint16_t { return (uint16_t(data[i + 1]) << 8) | (uint16_t(data[i + 0]) << 0); };
   auto jk_get_32bit = [&](size_t i) -> uint32_t {
     return (uint32_t(jk_get_16bit(i + 2)) << 16) | (uint32_t(jk_get_16bit(i + 0)) << 0);
@@ -768,6 +911,7 @@ void JkBmsBle::decode_jk04_cell_info_(const std::vector<uint8_t> &data) {
   float total_voltage = 0.0f;
   uint8_t min_voltage_cell = 0;
   uint8_t max_voltage_cell = 0;
+  char json_buffer[1000] = {0};
   for (uint8_t i = 0; i < cells; i++) {
     float cell_voltage = (float) ieee_float_(jk_get_32bit(i * 4 + 6));
     float cell_resistance = (float) ieee_float_(jk_get_32bit(i * 4 + 102));
@@ -786,7 +930,25 @@ void JkBmsBle::decode_jk04_cell_info_(const std::vector<uint8_t> &data) {
     }
     this->publish_state_(this->cells_[i].cell_voltage_sensor_, cell_voltage);
     this->publish_state_(this->cells_[i].cell_resistance_sensor_, cell_resistance);
+    if (i == 0) {
+      snprintf(json_buffer, sizeof(json_buffer), "[");
+    } else {
+      strncat(json_buffer, ",", sizeof(json_buffer) - strlen(json_buffer) - 1);
+    }
+    char cell_entry[32];
+    snprintf(cell_entry, sizeof(cell_entry), "{\"cell\":%d,\"voltage\":%.3f}", i + 1, cell_voltage);
+    strncat(json_buffer, cell_entry, sizeof(json_buffer) - strlen(json_buffer) - 1);
+    if (i == cells - 1) {
+      strncat(json_buffer, "]", sizeof(json_buffer) - strlen(json_buffer) - 1);
+    }
   }
+#ifdef WEB_VERSION
+  if(textdata != nullptr && this->fastdata_) {
+    char wrapped_json[2048] = {0};
+    snprintf(wrapped_json, sizeof(wrapped_json), "{\"%s\":%s}", this->get_name().c_str(), json_buffer);
+    textdata->publish_state(wrapped_json);  
+  }
+#endif
   average_cell_voltage = average_cell_voltage / cells_enabled;
 
   this->publish_state_(this->min_cell_voltage_sensor_, min_cell_voltage);
@@ -863,13 +1025,30 @@ void JkBmsBle::decode_jk04_cell_info_(const std::vector<uint8_t> &data) {
   // 299   1   0x13                   Checksm
 
   status_notification_received_ = true;
+  ESP_LOGW(TAG, "json: %s", json_buffer);
+#endif
 }
 
+void JkBmsBle::get_setting(void)
+{
+  ESP_LOGW(TAG, "request stting data");
+#ifdef WEB_VERSION
+  if((textdata != nullptr )) {
+    char wrapped_json[2048] = {0};
+    snprintf(wrapped_json, sizeof(wrapped_json), "{\"%s\":%s}", this->get_name().c_str(), this->json_conf);
+    textdata->publish_state(wrapped_json);  
+  }
+#endif
+}
 void JkBmsBle::decode_jk02_settings_(const std::vector<uint8_t> &data) {
   auto jk_get_16bit = [&](size_t i) -> uint16_t { return (uint16_t(data[i + 1]) << 8) | (uint16_t(data[i + 0]) << 0); };
   auto jk_get_32bit = [&](size_t i) -> uint32_t {
     return (uint32_t(jk_get_16bit(i + 2)) << 16) | (uint32_t(jk_get_16bit(i + 0)) << 0);
   };
+  ESP_LOGW(TAG, "setting recieved");
+  char cell_entry[20] = {0};
+  memset(this->json_conf, 0, sizeof(this->json_conf));
+  snprintf(this->json_conf, sizeof(this->json_conf), "{\"bmsset\":{");
 
   ESP_LOGI(TAG, "Settings frame (%d bytes) received", data.size());
   ESP_LOGVV(TAG, "  %s", format_hex_pretty(&data.front(), 160).c_str());                      // NOLINT
@@ -904,30 +1083,51 @@ void JkBmsBle::decode_jk02_settings_(const std::vector<uint8_t> &data) {
   // 10    4   0x54 0x0B 0x00 0x00    Cell UVP
   ESP_LOGV(TAG, "  Cell UVP: %f V", (float) jk_get_32bit(10) * 0.001f);
   this->publish_state_(this->cell_voltage_undervoltage_protection_number_, (float) jk_get_32bit(10) * 0.001f);
+  snprintf(cell_entry, sizeof(cell_entry), "\"UVP\":%d",jk_get_32bit(10));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 14    4   0x80 0x0C 0x00 0x00    Cell UVP recovery
   ESP_LOGV(TAG, "  Cell UVPR: %f V", (float) jk_get_32bit(14) * 0.001f);
   this->publish_state_(this->cell_voltage_undervoltage_recovery_number_, (float) jk_get_32bit(14) * 0.001f);
+  snprintf(cell_entry, sizeof(cell_entry), "\"UVPR\":%d",jk_get_32bit(14));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 18    4   0xCC 0x10 0x00 0x00    Cell OVP
   ESP_LOGV(TAG, "  Cell OVP: %f V", (float) jk_get_32bit(18) * 0.001f);
   this->publish_state_(this->cell_voltage_overvoltage_protection_number_, (float) jk_get_32bit(18) * 0.001f);
+  snprintf(cell_entry, sizeof(cell_entry), "\"OVP\":%d",jk_get_32bit(18));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 22    4   0x68 0x10 0x00 0x00    Cell OVP recovery
   ESP_LOGV(TAG, "  Cell OVPR: %f V", (float) jk_get_32bit(22) * 0.001f);
   this->publish_state_(this->cell_voltage_overvoltage_recovery_number_, (float) jk_get_32bit(22) * 0.001f);
+  snprintf(cell_entry, sizeof(cell_entry), "\"OVPR\":%d",jk_get_32bit(22));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 26    4   0x0A 0x00 0x00 0x00    Balance trigger voltage
   ESP_LOGV(TAG, "  Balance trigger voltage: %f V", (float) jk_get_32bit(26) * 0.001f);
   this->publish_state_(this->balance_trigger_voltage_number_, (float) jk_get_32bit(26) * 0.001f);
+  snprintf(cell_entry, sizeof(cell_entry), "\"btv\":%d",jk_get_32bit(26));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 30    4   0x00 0x00 0x00 0x00    ** [JK-PB2A16S-20P v14] SOC 100% voltage
   ESP_LOGV(TAG, "  SOC 100%% voltage: %f V", (float) jk_get_32bit(30) * 0.001f);
   this->publish_state_(this->cell_soc100_voltage_number_, (float) jk_get_32bit(30) * 0.001f);
+  snprintf(cell_entry, sizeof(cell_entry), "\"soc100\":%d",jk_get_32bit(30));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 34    4   0x00 0x00 0x00 0x00    ** [JK-PB2A16S-20P v14] SOC 0% voltage
   ESP_LOGV(TAG, "  SOC 0%% voltage: %f V", (float) jk_get_32bit(34) * 0.001f);
   this->publish_state_(this->cell_soc0_voltage_number_, (float) jk_get_32bit(34) * 0.001f);
+  snprintf(cell_entry, sizeof(cell_entry), "\"soc0\":%d",jk_get_32bit(34));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 38    4   0x00 0x00 0x00 0x00    ** [JK-PB2A16S-20P v14] Voltage cell request charge voltage
   ESP_LOGV(TAG, "  Voltage cell request charge voltage [RCV]: %f V", (float) jk_get_32bit(38) * 0.001f);
@@ -940,30 +1140,51 @@ void JkBmsBle::decode_jk02_settings_(const std::vector<uint8_t> &data) {
   // 46    4   0xF0 0x0A 0x00 0x00    Power off voltage
   ESP_LOGV(TAG, "  Power off voltage: %f V", (float) jk_get_32bit(46) * 0.001f);
   this->publish_state_(this->power_off_voltage_number_, (float) jk_get_32bit(46) * 0.001f);
+  snprintf(cell_entry, sizeof(cell_entry), "\"PoffV\":%d",jk_get_32bit(46));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 50    4   0xA8 0x61 0x00 0x00    Max. charge current
   ESP_LOGV(TAG, "  Max. charge current: %f A", (float) jk_get_32bit(50) * 0.001f);
   this->publish_state_(this->max_charge_current_number_, (float) jk_get_32bit(50) * 0.001f);
+  snprintf(cell_entry, sizeof(cell_entry), "\"mchg\":%d",jk_get_32bit(50));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 54    4   0x1E 0x00 0x00 0x00    Charge OCP delay
   ESP_LOGV(TAG, "  Charge OCP delay: %f s", (float) jk_get_32bit(54));
   this->publish_state_(this->charge_overcurrent_protection_delay_number_, (float) jk_get_32bit(54));
+  snprintf(cell_entry, sizeof(cell_entry), "\"COCP\":%d",jk_get_32bit(54));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 58    4   0x3C 0x00 0x00 0x00    Charge OCP recovery time
   ESP_LOGV(TAG, "  Charge OCP recovery time: %f s", (float) jk_get_32bit(58));
   this->publish_state_(this->charge_overcurrent_protection_recovery_time_number_, (float) jk_get_32bit(58));
+  snprintf(cell_entry, sizeof(cell_entry), "\"OCPR\":%d",jk_get_32bit(58));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 62    4   0xF0 0x49 0x02 0x00    Max. discharge current
   ESP_LOGV(TAG, "  Max. discharge current: %f A", (float) jk_get_32bit(62) * 0.001f);
   this->publish_state_(this->max_discharge_current_number_, (float) jk_get_32bit(62) * 0.001f);
+  snprintf(cell_entry, sizeof(cell_entry), "\"mdchg\":%d",jk_get_32bit(62));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 66    4   0x2C 0x01 0x00 0x00    Discharge OCP delay
   ESP_LOGV(TAG, "  Discharge OCP delay: %f s", (float) jk_get_32bit(66));
   this->publish_state_(this->discharge_overcurrent_protection_delay_number_, (float) jk_get_32bit(66));
+  snprintf(cell_entry, sizeof(cell_entry), "\"DOCP\":%d",jk_get_32bit(66));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 70    4   0x3C 0x00 0x00 0x00    Discharge OCP recovery time
   ESP_LOGV(TAG, "  Discharge OCP recovery time: %f s", (float) jk_get_32bit(70));
   this->publish_state_(this->discharge_overcurrent_protection_recovery_time_number_, (float) jk_get_32bit(70));
+  snprintf(cell_entry, sizeof(cell_entry), "\"DOCPR\":%d",jk_get_32bit(70));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 74    4   0x3C 0x00 0x00 0x00    SCPR time
   ESP_LOGV(TAG, "  Short circuit protection recovery time: %f s", (float) jk_get_32bit(74));
@@ -972,6 +1193,9 @@ void JkBmsBle::decode_jk02_settings_(const std::vector<uint8_t> &data) {
   // 78    4   0xD0 0x07 0x00 0x00    Max balance current
   ESP_LOGV(TAG, "  Max. balance current: %f A", (float) jk_get_32bit(78) * 0.001f);
   this->publish_state_(this->max_balance_current_number_, (float) jk_get_32bit(78) * 0.001f);
+  snprintf(cell_entry, sizeof(cell_entry), "\"mB\":%d",jk_get_32bit(78));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 82    4   0xBC 0x02 0x00 0x00    Charge OTP
   ESP_LOGV(TAG, "  Charge OTP: %f °C", (float) jk_get_32bit(82) * 0.1f);
@@ -1011,22 +1235,37 @@ void JkBmsBle::decode_jk02_settings_(const std::vector<uint8_t> &data) {
   // 114   4   0x0D 0x00 0x00 0x00    Cell count
   ESP_LOGV(TAG, "  Cell count: %f", (float) jk_get_32bit(114));
   this->publish_state_(this->cell_count_number_, (float) data[114]);
+  snprintf(cell_entry, sizeof(cell_entry), "\"cells\":%d",jk_get_32bit(114));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 118   4   0x01 0x00 0x00 0x00    Charge switch
   ESP_LOGV(TAG, "  Charge switch: %s", ONOFF((bool) data[118]));
   this->publish_state_(this->charging_switch_, (bool) data[118]);
+  snprintf(cell_entry, sizeof(cell_entry), "\"chg\":%d",data[118]);
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 122   4   0x01 0x00 0x00 0x00    Discharge switch
   ESP_LOGV(TAG, "  Discharge switch: %s", ONOFF((bool) data[122]));
   this->publish_state_(this->discharging_switch_, (bool) data[122]);
+  snprintf(cell_entry, sizeof(cell_entry), "\"dchg\":%d",data[122]);
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 126   4   0x01 0x00 0x00 0x00    Balancer switch
   ESP_LOGV(TAG, "  Balancer switch: %s", ONOFF((bool) data[126]));
   this->publish_state_(this->balancer_switch_, (bool) data[126]);
+  snprintf(cell_entry, sizeof(cell_entry), "\"bl\":%d",data[126]);
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 130   4   0x88 0x13 0x00 0x00    Nominal battery capacity
   ESP_LOGV(TAG, "  Nominal battery capacity: %f Ah", (float) jk_get_32bit(130) * 0.001f);
   this->publish_state_(this->total_battery_capacity_number_, (float) jk_get_32bit(130) * 0.001f);
+  snprintf(cell_entry, sizeof(cell_entry), "\"cap\":%d",jk_get_32bit(130));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  strncat(this->json_conf, ",", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   // 134   4   0xDC 0x05 0x00 0x00    SCP delay
   ESP_LOGV(TAG, "  Short circuit protection delay: %f us", (float) jk_get_32bit(134) * 1.0f);
@@ -1035,6 +1274,8 @@ void JkBmsBle::decode_jk02_settings_(const std::vector<uint8_t> &data) {
   // 138   4   0xE4 0x0C 0x00 0x00    Start balance voltage
   ESP_LOGV(TAG, "  Start balance voltage: %f V", (float) jk_get_32bit(138) * 0.001f);
   this->publish_state_(this->balance_starting_voltage_number_, (float) jk_get_32bit(138) * 0.001f);
+  snprintf(cell_entry, sizeof(cell_entry), "\"sbv\":%d",jk_get_32bit(138));
+  strncat(this->json_conf, cell_entry, sizeof(this->json_conf) - strlen(this->json_conf) - 1);
 
   if (this->protocol_version_ == PROTOCOL_VERSION_JK02_24S) {
     ESP_LOGD(TAG, "  Unknown142: %f", (float) jk_get_32bit(142) * 0.001f);
@@ -1157,9 +1398,12 @@ void JkBmsBle::decode_jk02_settings_(const std::vector<uint8_t> &data) {
     // 298   1   0x00
     // 299   1   0x40                   CRC
   }
+  strncat(this->json_conf, "}}", sizeof(this->json_conf) - strlen(this->json_conf) - 1);
+  ESP_LOGW(TAG, "json: %s", this->json_conf);
 }
 
 void JkBmsBle::decode_jk04_settings_(const std::vector<uint8_t> &data) {
+#ifndef WEB_VERSION
   auto jk_get_16bit = [&](size_t i) -> uint16_t { return (uint16_t(data[i + 1]) << 8) | (uint16_t(data[i + 0]) << 0); };
   auto jk_get_32bit = [&](size_t i) -> uint32_t {
     return (uint32_t(jk_get_16bit(i + 2)) << 16) | (uint32_t(jk_get_16bit(i + 0)) << 0);
@@ -1248,6 +1492,7 @@ void JkBmsBle::decode_jk04_settings_(const std::vector<uint8_t> &data) {
   // 258  20   0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00
   // 278  20   0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00
   // 298   2   0x00 0xCE
+#endif
 }
 
 void JkBmsBle::decode_device_info_(const std::vector<uint8_t> &data) {
@@ -1352,6 +1597,8 @@ void JkBmsBle::decode_device_info_(const std::vector<uint8_t> &data) {
 
   // 46   16   0x4A 0x4B 0x5F 0x50 0x42 0x32 0x41 0x31 0x36 0x53 0x31 0x35 0x50 0x00 0x00 0x00
   ESP_LOGI(TAG, "  Device name: %s", std::string(data.begin() + 46, data.begin() + 46 + 16).c_str());
+  strncpy(name_, reinterpret_cast<const char*>(&data[46]), 16);
+  name_[16] = '\0';
 
   // 62   16   0x31 0x32 0x33 0x34 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00
   ESP_LOGI(TAG, "  Device passcode: %s", std::string(data.begin() + 62, data.begin() + 62 + 16).c_str());
@@ -1581,10 +1828,12 @@ void JkBmsBle::track_online_status_() {
 void JkBmsBle::reset_online_status_tracker_() {
   this->no_response_count_ = 0;
   this->publish_state_(this->online_status_binary_sensor_, true);
+  onlinestatus_ = true;
 }
 
 void JkBmsBle::publish_device_unavailable_() {
   this->publish_state_(this->online_status_binary_sensor_, false);
+  onlinestatus_ = false;
   this->publish_state_(this->errors_text_sensor_, "Offline");
 
   this->publish_state_(min_cell_voltage_sensor_, NAN);

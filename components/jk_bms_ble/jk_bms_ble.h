@@ -33,6 +33,7 @@ class JkBmsBle : public esphome::ble_client::BLEClientNode, public PollingCompon
   void update() override;
   float get_setup_priority() const override { return setup_priority::DATA; }
 
+#ifndef WEB_VERSION
   void set_smart_sleep_voltage_number(number::Number *smart_sleep_voltage_number) {
     smart_sleep_voltage_number_ = smart_sleep_voltage_number;
   }
@@ -187,8 +188,13 @@ class JkBmsBle : public esphome::ble_client::BLEClientNode, public PollingCompon
   void set_dry_contact_2_binary_sensor(binary_sensor::BinarySensor *dry_contact_2_binary_sensor) {
     dry_contact_2_binary_sensor_ = dry_contact_2_binary_sensor;
   }
+#endif
 
   void set_throttle(uint32_t throttle) { this->throttle_ = throttle; }
+  void set_online_status_binary_sensor(binary_sensor::BinarySensor *online_status_binary_sensor) {
+    online_status_binary_sensor_ = online_status_binary_sensor;
+  }
+#ifndef WEB_VERSION
   void set_min_cell_voltage_sensor(sensor::Sensor *min_cell_voltage_sensor) {
     min_cell_voltage_sensor_ = min_cell_voltage_sensor;
   }
@@ -304,11 +310,38 @@ class JkBmsBle : public esphome::ble_client::BLEClientNode, public PollingCompon
   void set_charging_float_mode_switch(switch_::Switch *charging_float_mode_switch) {
     charging_float_mode_switch_ = charging_float_mode_switch;
   }
-
+#endif
+  void set_data_text_sensor(text_sensor::TextSensor *data_text_sensor) { data_text_sensor_ = data_text_sensor; }
   void assemble(const uint8_t *data, uint16_t length);
   void set_protocol_version(ProtocolVersion protocol_version) { protocol_version_ = protocol_version; }
+  void change_protocol()
+  {
+    if (protocol_version_ == PROTOCOL_VERSION_JK02_24S) {
+      protocol_version_ = PROTOCOL_VERSION_JK02_32S;
+    } else {
+      protocol_version_ = PROTOCOL_VERSION_JK02_24S;
+    }
+  };
   ProtocolVersion get_protocol_version() { return protocol_version_; }
   bool write_register(uint8_t address, uint32_t value, uint8_t length);
+  bool get_online_status() const { return onlinestatus_; }
+  void set_fastdata(bool fastdata) { this->fastdata_ = fastdata; }
+  uint64_t get_mac() const { return  this->parent_->get_address(); };
+  void changemac(uint64_t address){  this->parent_->set_address(address);};
+  void get_setting(void);
+  int16_t get_vbat100() { return vbat100_; };
+  int16_t get_current10() { return current10_; };
+  uint8_t get_soc() { return soc_; };
+  uint8_t get_soh() { return soh_; };
+  int16_t get_cycles() { return cycles_; };
+  int16_t get_maxtemp10() { return maxtemp10_; };
+  int16_t get_mintemp10() { return mintemp10_; };
+  int16_t get_maxcellmv() { return maxcellmv_; };
+  int16_t get_mincellmv() { return mincellmv_; };
+  uint8_t get_mincellidx() { return mincellidx_; };
+  uint8_t get_maxcellidx() { return maxcellidx_; };
+  uint16_t get_capacity() { return capacity_; };
+  void set_is_blacklisted(bool isblacklisted) { this->isBlacklisted_ = isblacklisted; }
 
   struct Cell {
     sensor::Sensor *cell_voltage_sensor_{nullptr};
@@ -317,8 +350,29 @@ class JkBmsBle : public esphome::ble_client::BLEClientNode, public PollingCompon
   struct Temperature {
     sensor::Sensor *temperature_sensor_{nullptr};
   } temperatures_[5];
+  char json_conf[300] = {0};
+  bool is_wrong_mac() { bool tmp = wrong_mac_; wrong_mac_ = false; return tmp; };
+  void set_name(const std::string &name) { this->component_name_ = name; }
+  const std::string &get_name() const { return this->component_name_; }
 
+  private:
+  std::string component_name_;
  protected:
+  bool isBlacklisted_ = false;
+  int16_t vbat100_{0};
+  int16_t current10_{0};
+  uint8_t soc_{0};
+  uint8_t soh_{0};
+  uint16_t capacity_{0};
+  int16_t cycles_{0};
+  int16_t maxtemp10_{0};
+  int16_t mintemp10_{0};
+  int16_t maxcellmv_{0};
+  int16_t mincellmv_{0};
+  uint8_t mincellidx_{0};
+  uint8_t maxcellidx_{0};
+  uint8_t cell_count_ = 24;
+  bool wrong_mac_{false};
   ProtocolVersion protocol_version_{PROTOCOL_VERSION_JK02_24S};
 
   binary_sensor::BinarySensor *balancing_binary_sensor_{nullptr};
@@ -425,6 +479,9 @@ class JkBmsBle : public esphome::ble_client::BLEClientNode, public PollingCompon
   uint16_t notify_handle_{0};
   uint32_t last_cell_info_{0};
   uint32_t throttle_;
+  bool onlinestatus_{false};
+  bool fastdata_{false};
+  char name_[16] = {0};
 
   void decode_(const std::vector<uint8_t> &data);
   void decode_device_info_(const std::vector<uint8_t> &data);
