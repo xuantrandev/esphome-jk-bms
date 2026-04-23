@@ -176,9 +176,9 @@ class JkBmsBle : public esphome::ble_client::BLEClientNode, public PollingCompon
   void set_discharging_binary_sensor(binary_sensor::BinarySensor *discharging_binary_sensor) {
     discharging_binary_sensor_ = discharging_binary_sensor;
   }
-  void set_online_status_binary_sensor(binary_sensor::BinarySensor *online_status_binary_sensor) {
-    online_status_binary_sensor_ = online_status_binary_sensor;
-  }
+  // void set_online_status_binary_sensor(binary_sensor::BinarySensor *online_status_binary_sensor) {
+  //   online_status_binary_sensor_ = online_status_binary_sensor;
+  // }
   void set_heating_binary_sensor(binary_sensor::BinarySensor *heating_binary_sensor) {
     heating_binary_sensor_ = heating_binary_sensor;
   }
@@ -311,7 +311,6 @@ class JkBmsBle : public esphome::ble_client::BLEClientNode, public PollingCompon
     charging_float_mode_switch_ = charging_float_mode_switch;
   }
 #endif
-  void set_data_text_sensor(text_sensor::TextSensor *data_text_sensor) { data_text_sensor_ = data_text_sensor; }
   void assemble(const uint8_t *data, uint16_t length);
   void set_protocol_version(ProtocolVersion protocol_version) { protocol_version_ = protocol_version; }
   void change_protocol()
