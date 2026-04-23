@@ -54,3 +54,4 @@ async def to_code(config):
 
     cg.add(var.set_throttle(config[CONF_THROTTLE]))
     cg.add(var.set_protocol_version(config[CONF_PROTOCOL_VERSION]))
+    cg.add(var.set_name(config[CONF_ID].id))
