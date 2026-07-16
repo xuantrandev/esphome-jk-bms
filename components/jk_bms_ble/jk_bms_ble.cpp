@@ -9,11 +9,6 @@
 #endif
 
 #ifdef USE_ESP32
-#ifdef WEB_VERSION
-#include "esphome/components/template/text_sensor/template_text_sensor.h"
-extern esphome::template_::TemplateTextSensor *textdata;
-#endif
-
 
 namespace esphome {
 namespace jk_bms_ble {
@@ -807,10 +802,9 @@ void JkBmsBle::decode_jk02_cell_info_(const std::vector<uint8_t> &data) {
   //   this->data_text_sensor_->publish_state(json_buffer);  
   // }
   char wrapped_json[2048] = {0};
-  if(textdata != nullptr && this->fastdata_) {
-    
+  if (this->json_text_sensor_ != nullptr && this->fastdata_) {
     snprintf(wrapped_json, sizeof(wrapped_json), "{\"%s\":%s}", this->get_name().c_str(), json_buffer);
-    textdata->publish_state(wrapped_json);  
+    this->json_text_sensor_->publish_state(wrapped_json);
   }
   // ESP_LOGW(TAG, "json: %s", wrapped_json);
 #endif
@@ -943,10 +937,10 @@ void JkBmsBle::decode_jk04_cell_info_(const std::vector<uint8_t> &data) {
     }
   }
 #ifdef WEB_VERSION
-  if(textdata != nullptr && this->fastdata_) {
+  if (this->json_text_sensor_ != nullptr && this->fastdata_) {
     char wrapped_json[2048] = {0};
     snprintf(wrapped_json, sizeof(wrapped_json), "{\"%s\":%s}", this->get_name().c_str(), json_buffer);
-    textdata->publish_state(wrapped_json);  
+    this->json_text_sensor_->publish_state(wrapped_json);
   }
 #endif
   average_cell_voltage = average_cell_voltage / cells_enabled;
@@ -1033,10 +1027,10 @@ void JkBmsBle::get_setting(void)
 {
   ESP_LOGW(TAG, "request stting data");
 #ifdef WEB_VERSION
-  if((textdata != nullptr )) {
+  if (this->json_text_sensor_ != nullptr) {
     char wrapped_json[2048] = {0};
     snprintf(wrapped_json, sizeof(wrapped_json), "{\"%s\":%s}", this->get_name().c_str(), this->json_conf);
-    textdata->publish_state(wrapped_json);  
+    this->json_text_sensor_->publish_state(wrapped_json);
   }
 #endif
 }

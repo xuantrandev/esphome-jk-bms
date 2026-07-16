@@ -311,6 +311,7 @@ class JkBmsBle : public esphome::ble_client::BLEClientNode, public PollingCompon
     charging_float_mode_switch_ = charging_float_mode_switch;
   }
 #endif
+  void set_json_text_sensor(text_sensor::TextSensor *json_text_sensor) { json_text_sensor_ = json_text_sensor; }
   void assemble(const uint8_t *data, uint16_t length);
   void set_protocol_version(ProtocolVersion protocol_version) { protocol_version_ = protocol_version; }
   void change_protocol()
@@ -470,6 +471,7 @@ class JkBmsBle : public esphome::ble_client::BLEClientNode, public PollingCompon
   text_sensor::TextSensor *charge_status_text_sensor_{nullptr};
   text_sensor::TextSensor *software_version_text_sensor_{nullptr};
   text_sensor::TextSensor *hardware_version_text_sensor_{nullptr};
+  text_sensor::TextSensor *json_text_sensor_{nullptr};
 
   std::vector<uint8_t> frame_buffer_;
   bool status_notification_received_ = false;
